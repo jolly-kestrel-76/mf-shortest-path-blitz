@@ -18,10 +18,10 @@ matter as much as the search itself):
   each distinct source is searched once, and the answers are scattered
   back over all queries with a C-level map.  When queries repeat a lot,
   the answer strings are cached per distinct pair as well.
-- Edges are stored as single integers (w << 15) | v in per-node lists
+- Edges are stored as single integers (w << NODE_BITS) | v in per-node lists
   (node ids are < 2^15).  Building that measured faster than (v, w)
   tuples, and decoding is a mask and a shift.  Heap entries are single
-  integers too, (distance << 15) | node, so the C heap compares plain
+  integers too, (distance << NODE_BITS) | node, so the C heap compares plain
   ints instead of tuples.  All arithmetic is exact integer arithmetic;
   distances past 2^53 stay exact.
 - The search stops as soon as every target of the source is settled,
@@ -86,6 +86,10 @@ def parse_ints(data):
 
 
 INF = 1 << 62
+# Node ids are < 2^15, so an edge packs as (w << NODE_BITS) | v and a
+# heap entry as (distance << NODE_BITS) | node; NODE_MASK decodes the id.
+NODE_BITS = 15
+NODE_MASK = (1 << NODE_BITS) - 1
 # Stop a search early once its targets are settled only when there are
 # at most this many of them (see module docstring).
 EARLY_MAX_TARGETS = 256
@@ -140,7 +144,7 @@ def main():
             # map/list/repeat builds the empty adjacency lists in C.
             adj = list(map(list, repeat((), n)))
             for u, v, w in zip(us, vs, ws):
-                adj[u].append((w << 15) | v)
+                adj[u].append((w << NODE_BITS) | v)
             del a, us, vs, ss, ts
 
             push = heappush
@@ -169,8 +173,8 @@ def main():
                     early = rem <= EARLY_MAX_TARGETS
                     while heap:
                         key = pop(heap)
-                        d = key >> 15
-                        u = key & 32767
+                        d = key >> NODE_BITS
+                        u = key & NODE_MASK
                         if d != dist[u]:
                             continue
                         if early and u in targets:
@@ -178,15 +182,15 @@ def main():
                             if rem == 0:
                                 break
                         for e in adj[u]:
-                            v = e & 32767
-                            nd = d + (e >> 15)
+                            v = e & NODE_MASK
+                            nd = d + (e >> NODE_BITS)
                             if epoch[v] != cur:
                                 epoch[v] = cur
                                 dist[v] = nd
-                                push(heap, (nd << 15) | v)
+                                push(heap, (nd << NODE_BITS) | v)
                             elif nd < dist[v]:
                                 dist[v] = nd
-                                push(heap, (nd << 15) | v)
+                                push(heap, (nd << NODE_BITS) | v)
                     for t in targets:
                         answers[(src, t)] = dist[t] if epoch[t] == cur else -1
             elif max(ws) <= DIAL_MAX_WEIGHT:
@@ -204,12 +208,16 @@ def main():
                     dist = [INF] * n
                     dist[src] = 0
                     buckets = {0: [src]}
+                    # Bound once per source: the relaxation loop below
+                    # does a bucket lookup per improved edge, and the
+                    # attribute lookup on the dict would add up.
+                    bget = buckets.get
                     heap = [0]
                     if len(targets) <= EARLY_MAX_TARGETS:
                         rem = len(targets)
                         while heap:
                             d = pop(heap)
-                            bucket = buckets.get(d)
+                            bucket = bget(d)
                             if bucket is None:
                                 continue
                             while bucket:
@@ -221,11 +229,11 @@ def main():
                                     if rem == 0:
                                         break
                                 for e in adj[u]:
-                                    v = e & 32767
-                                    nd = d + (e >> 15)
+                                    v = e & NODE_MASK
+                                    nd = d + (e >> NODE_BITS)
                                     if nd < dist[v]:
                                         dist[v] = nd
-                                        b = buckets.get(nd)
+                                        b = bget(nd)
                                         if b is None:
                                             buckets[nd] = [v]
                                             push(heap, nd)
@@ -237,7 +245,7 @@ def main():
                     else:
                         while heap:
                             d = pop(heap)
-                            bucket = buckets.get(d)
+                            bucket = bget(d)
                             if bucket is None:
                                 continue
                             while bucket:
@@ -245,11 +253,11 @@ def main():
                                 if d != dist[u]:
                                     continue
                                 for e in adj[u]:
-                                    v = e & 32767
-                                    nd = d + (e >> 15)
+                                    v = e & NODE_MASK
+                                    nd = d + (e >> NODE_BITS)
                                     if nd < dist[v]:
                                         dist[v] = nd
-                                        b = buckets.get(nd)
+                                        b = bget(nd)
                                         if b is None:
                                             buckets[nd] = [v]
                                             push(heap, nd)
@@ -279,8 +287,8 @@ def main():
                         rem = len(targets)
                         while heap:
                             key = pop(heap)
-                            d = key >> 15
-                            u = key & 32767
+                            d = key >> NODE_BITS
+                            u = key & NODE_MASK
                             if settled[u]:
                                 continue
                             settled[u] = 1
@@ -289,29 +297,29 @@ def main():
                                 if rem == 0:
                                     break
                             for e in adj[u]:
-                                v = e & 32767
+                                v = e & NODE_MASK
                                 if settled[v]:
                                     continue
-                                nd = d + (e >> 15)
+                                nd = d + (e >> NODE_BITS)
                                 if nd < dist[v]:
                                     dist[v] = nd
-                                    push(heap, (nd << 15) | v)
+                                    push(heap, (nd << NODE_BITS) | v)
                     else:
                         while heap:
                             key = pop(heap)
-                            d = key >> 15
-                            u = key & 32767
+                            d = key >> NODE_BITS
+                            u = key & NODE_MASK
                             if settled[u]:
                                 continue
                             settled[u] = 1
                             for e in adj[u]:
-                                v = e & 32767
+                                v = e & NODE_MASK
                                 if settled[v]:
                                     continue
-                                nd = d + (e >> 15)
+                                nd = d + (e >> NODE_BITS)
                                 if nd < dist[v]:
                                     dist[v] = nd
-                                    push(heap, (nd << 15) | v)
+                                    push(heap, (nd << NODE_BITS) | v)
                     for t in targets:
                         dt = dist[t]
                         answers[(src, t)] = dt if dt < INF else -1
